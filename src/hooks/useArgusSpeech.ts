@@ -426,12 +426,10 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
       console.warn('Speech Recognition Event Error:', event.error);
 
       if (event.error === 'not-allowed') {
-        setIsMicActive(false);
         isRecognizingRef.current = false;
-        updateStatus('waiting');
-        setMicError('Microfone bloqueado. Permita o microfone no navegador para falar com o ARGUS.');
+        setMicError('Permissão necessária: clique no ícone de microfone ao lado de localhost:3001 na barra de endereço e escolha "Permitir".');
       } else if (event.error === 'network') {
-        setMicError('No Brave, certifique-se de que o microfone está permitido e os serviços de voz estão ativos.');
+        setMicError('Aviso Brave: ative o serviço de reconhecimento em brave://settings/privacy ou digite seu comando.');
       }
     };
 
@@ -464,9 +462,10 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
     };
   }, [handleUserSpeech, language, startRecognitionSafely, stopRecognitionSafely, updateStatus]);
 
-  // Alternar Microfone através de clique do usuário
-  const toggleMic = async () => {
-    if (isMicActive) {
+  // Alternar Microfone através de clique direto do usuário (Garante User Gesture síncrono)
+  const toggleMic = useCallback(() => {
+    if (isMicActiveRef.current) {
+      // Desativar microfone
       setIsMicActive(false);
       isMicActiveRef.current = false;
       stopRecognitionSafely();
@@ -475,15 +474,62 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
       accumulatedTextRef.current = '';
       currentInterimRef.current = '';
     } else {
-      const granted = await setupAudioContext();
-      if (granted) {
-        setIsMicActive(true);
-        isMicActiveRef.current = true;
-        updateStatus('listening');
-        setTimeout(() => startRecognitionSafely(), 200);
+      // Ativar microfone IMEDIATAMENTE
+      setIsMicActive(true);
+      isMicActiveRef.current = true;
+      setMicError(null);
+      updateStatus('listening');
+
+      // 1. Destravar AudioContext de forma síncrona
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
+          if (AudioCtx) audioContextRef.current = new AudioCtx();
+        }
+        if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
+          audioContextRef.current.resume();
+        }
+      } catch (e) {}
+
+      // 2. Destravar SpeechRecognition na mesma pilha de execução do clique
+      try {
+        if (recognitionRef.current) {
+          recognitionRef.current.start();
+          isRecognizingRef.current = true;
+        }
+      } catch (e: any) {
+        if (e.name === 'InvalidStateError') {
+          isRecognizingRef.current = true;
+        } else {
+          console.warn('SpeechRecognition start error:', e);
+        }
+      }
+
+      // 3. Capturar stream do microfone para o visualizador de ondas holográficas
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        navigator.mediaDevices.getUserMedia({ audio: true })
+          .then((stream) => {
+            micStreamRef.current = stream;
+            if (audioContextRef.current) {
+              const source = audioContextRef.current.createMediaStreamSource(stream);
+              const micAnalyser = audioContextRef.current.createAnalyser();
+              micAnalyser.fftSize = 256;
+              source.connect(micAnalyser);
+              micAnalyserRef.current = micAnalyser;
+              if (isMicActiveRef.current) {
+                setAnalyser(micAnalyser);
+              }
+            }
+            setMicError(null);
+          })
+          .catch((err) => {
+            console.warn('Microphone stream permission note:', err);
+            // Se o usuário ainda não permitiu nas permissões do site:
+            setMicError('Clique no ícone de microfone/cadeado na barra de endereço (ao lado de localhost:3001) e clique em "Permitir".');
+          });
       }
     }
-  };
+  }, [stopRecognitionSafely, updateStatus]);
 
   const resetSession = async () => {
     try {
