@@ -10,7 +10,7 @@ interface UseArgusSpeechProps {
 
 export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' }: UseArgusSpeechProps = {}) {
   const [status, setStatus] = useState<AiStatus>('waiting');
-  const [isMicActive, setIsMicActive] = useState(false); // Inicia inativo até clique do usuário ou permissão
+  const [isMicActive, setIsMicActive] = useState(false);
   const [hasBrowserSupport, setHasBrowserSupport] = useState(true);
   const [sessionId, setSessionId] = useState<string>('');
   const [isStandby, setIsStandby] = useState(false);
@@ -23,18 +23,16 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
   const isRecognizingRef = useRef(false);
   const speechTimeoutRef = useRef<any>(null);
   const accumulatedTextRef = useRef<string>('');
+  const currentInterimRef = useRef<string>('');
 
-  // Audio nodes and contexts
+  // Audio nodes and visualizer
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  const currentSourceRef = useRef<AudioBufferSourceNode | null>(null);
-  const ttsAnalyserRef = useRef<AnalyserNode | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
 
   const recognitionRef = useRef<any>(null);
   const synthRef = useRef<SpeechSynthesis | null>(null);
-  const argusVoiceRef = useRef<SpeechSynthesisVoice | null>(null);
 
   // Sincronizar ref de estado ativo do microfone
   useEffect(() => {
@@ -55,18 +53,16 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
     setStatus(newStatus);
     if (newStatus === 'listening' && micAnalyserRef.current) {
       setAnalyser(micAnalyserRef.current);
-    } else if (newStatus === 'responding' && ttsAnalyserRef.current) {
-      setAnalyser(ttsAnalyserRef.current);
     } else if (newStatus !== 'listening' && newStatus !== 'responding') {
       setAnalyser(null);
     }
   }, []);
 
-  // Inicializar AudioContext e microfone apenas com ação do usuário
+  // Inicializar AudioContext e microfone com ação do usuário
   const setupAudioContext = useCallback(async () => {
     try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
           audioContextRef.current = new AudioCtx();
         }
@@ -113,7 +109,6 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
       isRecognizingRef.current = true;
       updateStatus('listening');
     } catch (e: any) {
-      // Se já estiver rodando, apenas sincroniza a flag
       if (e.name === 'InvalidStateError') {
         isRecognizingRef.current = true;
         updateStatus('listening');
@@ -136,14 +131,8 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
 
   // Interromper fala do ARGUS
   const interruptSpeaking = useCallback(() => {
-    if (currentSourceRef.current) {
-      try {
-        currentSourceRef.current.stop();
-      } catch (e) {}
-      currentSourceRef.current = null;
-    }
-    if (synthRef.current) {
-      synthRef.current.cancel();
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
     }
     
     setAnalyser(null);
@@ -151,149 +140,96 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
 
     if (isMicActiveRef.current) {
       updateStatus('listening');
-      setTimeout(() => startRecognitionSafely(), 150);
+      setTimeout(() => startRecognitionSafely(), 200);
     } else {
       updateStatus('waiting');
     }
   }, [updateStatus, startRecognitionSafely]);
 
-  // PCM Decoder helper
-  const pcmToAudioBuffer = useCallback((base64: string, sampleRate: number = 24000): AudioBuffer | null => {
-    try {
-      const binaryStr = atob(base64);
-      const bytes = new Uint8Array(binaryStr.length);
-      for (let i = 0; i < binaryStr.length; i++) {
-        bytes[i] = binaryStr.charCodeAt(i);
-      }
-      const int16 = new Int16Array(bytes.buffer);
-      const float32 = new Float32Array(int16.length);
-      for (let i = 0; i < int16.length; i++) {
-        float32[i] = int16[i] / 32768.0;
-      }
+  // Síntese de voz rápida, fluida e 100% garantida (Web Speech API)
+  const speak = useCallback((text: string, onEnd: () => void) => {
+    // Para o reconhecimento de voz antes de começar a falar para evitar auto-escuta
+    stopRecognitionSafely();
 
-      if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        audioContextRef.current = new AudioCtx({ sampleRate });
-      }
-      
-      const audioBuffer = audioContextRef.current.createBuffer(1, float32.length, sampleRate);
-      audioBuffer.getChannelData(0).set(float32);
-      return audioBuffer;
-    } catch (e) {
-      console.error('PCM decode error:', e);
-      return null;
-    }
-  }, []);
-
-  // Síntese de voz nativa do navegador (Fallback rápido e confiável)
-  const speakBrowserFallback = useCallback((text: string, onEnd: () => void) => {
-    if (!synthRef.current) {
+    if (!window.speechSynthesis) {
+      console.warn('SpeechSynthesis não disponível no navegador');
       onEnd();
       return;
     }
-    
-    synthRef.current.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    if (argusVoiceRef.current) {
-      utterance.voice = argusVoiceRef.current;
-      utterance.lang = language;
-    }
-    utterance.pitch = 0.9;
-    utterance.rate = 1.05;
-    utterance.volume = 1.0;
-    
-    utterance.onend = () => onEnd();
-    utterance.onerror = (e) => {
-      console.warn('Erro na síntese do navegador:', e);
-      onEnd();
-    };
 
-    synthRef.current.speak(utterance);
-  }, [language]);
-
-  // Função principal de fala do ARGUS
-  const speak = useCallback(async (text: string, onEnd: () => void) => {
-    // Para o reconhecimento antes de começar a falar para evitar auto-escuta
-    stopRecognitionSafely();
-
-    if (currentSourceRef.current) {
-      try {
-        currentSourceRef.current.stop();
-      } catch (e) {}
-      currentSourceRef.current = null;
-    }
-    if (synthRef.current) synthRef.current.cancel();
-
-    let finished = false;
-    const handleDone = () => {
-      if (finished) return;
-      finished = true;
-      currentSourceRef.current = null;
-      setAnalyser(null);
-      onEnd();
-    };
-
+    // Destravar o sintetizador do Chromium / Brave
     try {
-      // Timeout de segurança: se a API neural demorar mais de 3 segundos, usa o navegador
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3500);
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.resume();
+    } catch (e) {}
 
-      const res = await fetch('/api/speak', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, language }),
-        signal: controller.signal
-      });
+    // Limpar caracteres desnecessários (asteriscos de markdown, etc.)
+    const cleanText = text
+      .replace(/[*_#`~[\]()]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
 
-      clearTimeout(timeoutId);
-
-      if (!res.ok) throw new Error('Neural TTS indisponível');
-
-      const data = await res.json();
-      if (!data.audio) throw new Error('Sem áudio na resposta');
-
-      let sampleRate = 24000;
-      if (data.mimeType) {
-        const rateMatch = data.mimeType.match(/rate=(\d+)/);
-        if (rateMatch) sampleRate = parseInt(rateMatch[1]);
-      }
-
-      const audioBuffer = pcmToAudioBuffer(data.audio, sampleRate);
-      if (!audioBuffer) throw new Error('Falha na decodificação PCM');
-
-      if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        audioContextRef.current = new AudioCtx({ sampleRate });
-      }
-
-      if (audioContextRef.current.state === 'suspended') {
-        await audioContextRef.current.resume();
-      }
-
-      if (!ttsAnalyserRef.current) {
-        const ttsAnalyser = audioContextRef.current.createAnalyser();
-        ttsAnalyser.fftSize = 256;
-        ttsAnalyserRef.current = ttsAnalyser;
-      }
-
-      const source = audioContextRef.current.createBufferSource();
-      source.buffer = audioBuffer;
-      source.connect(ttsAnalyserRef.current);
-      ttsAnalyserRef.current.connect(audioContextRef.current.destination);
-      
-      setAnalyser(ttsAnalyserRef.current);
-
-      source.onended = () => handleDone();
-      currentSourceRef.current = source;
-      source.start(0);
-
-    } catch (error) {
-      // Fallback transparente e instantâneo com síntese nativa do navegador
-      speakBrowserFallback(text, () => handleDone());
+    if (!cleanText) {
+      onEnd();
+      return;
     }
-  }, [language, pcmToAudioBuffer, speakBrowserFallback, stopRecognitionSafely]);
 
-  // Processar fala do usuário
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+    utterance.lang = language || 'pt-BR';
+    utterance.rate = 1.05;
+    utterance.pitch = 0.95;
+    utterance.volume = 1.0;
+
+    // Buscar a melhor voz disponível no navegador
+    const voices = window.speechSynthesis.getVoices() || [];
+    const langPrefix = (language || 'pt-BR').split('-')[0].toLowerCase();
+
+    const bestVoice =
+      voices.find(v => v.lang.toLowerCase().startsWith(langPrefix) && (v.name.includes('Daniel') || v.name.includes('Google') || v.name.includes('Natural') || v.name.toLowerCase().includes('male')))
+      || voices.find(v => v.lang.toLowerCase().startsWith(langPrefix))
+      || voices.find(v => v.lang.toLowerCase().startsWith('pt'));
+
+    if (bestVoice) {
+      utterance.voice = bestVoice;
+    }
+
+    let hasEnded = false;
+    const finish = () => {
+      if (hasEnded) return;
+      hasEnded = true;
+      onEnd();
+    };
+
+    utterance.onend = finish;
+    utterance.onerror = (err) => {
+      console.warn('Evento de erro na síntese:', err);
+      finish();
+    };
+
+    // Timeout de segurança caso o navegador não dispare onend
+    const estimatedTimeMs = Math.max(3000, (cleanText.length / 14) * 1000 + 2000);
+    const safetyTimer = setTimeout(() => {
+      finish();
+    }, estimatedTimeMs);
+
+    const originalOnEnd = utterance.onend;
+    utterance.onend = (e) => {
+      clearTimeout(safetyTimer);
+      if (originalOnEnd) originalOnEnd.call(utterance, e);
+    };
+
+    // Micro-delay de 50ms para garantir destravamento após cancel()
+    setTimeout(() => {
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch (e) {
+        console.warn('Erro ao chamar speak():', e);
+        finish();
+      }
+    }, 50);
+  }, [language, stopRecognitionSafely]);
+
+  // Processar fala do usuário e enviar para a IA
   const handleUserSpeech = useCallback(async (transcript: string) => {
     if (!transcript || !transcript.trim()) return;
 
@@ -301,11 +237,12 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
     stopRecognitionSafely();
     setInterimText('');
     accumulatedTextRef.current = '';
+    currentInterimRef.current = '';
 
     const lowerTranscript = transcript.toLowerCase();
     const cleanTranscript = lowerTranscript.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
-    // Verificação de comando para acordar / modo standby
+    // Comandos de modo de espera / acordar
     if (isStandbyRef.current) {
       if (cleanTranscript.includes('argus') || cleanTranscript.includes('argos') || cleanTranscript.includes('acordar') || cleanTranscript.includes('ola')) {
         setIsStandby(false);
@@ -387,8 +324,10 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
       const rawReply = data.reply || 'Sem resposta do servidor.';
       const reply = rawReply.replace(/\*+/g, '').trim();
 
+      // Mostra a resposta no chat visual imediatamente
       if (onMessageAi) onMessageAi(reply);
       
+      // Reproduz a resposta por voz imediatamente
       updateStatus('responding');
       speak(reply, () => {
         isInteractingRef.current = false;
@@ -417,7 +356,7 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
     }
   }, [language, onMessageUser, onMessageAi, sessionId, speak, startRecognitionSafely, stopRecognitionSafely, updateStatus]);
 
-  // Configuração inicial do SpeechRecognition e síntese
+  // Configuração inicial do SpeechRecognition
   useEffect(() => {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
@@ -427,9 +366,9 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
     }
 
     const recognition = new SpeechRecognition();
-    recognition.continuous = true; // Reconhecimento contínuo sem cortes
-    recognition.interimResults = true; // Captura de voz em tempo real
-    recognition.lang = language;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = language || 'pt-BR';
     recognition.maxAlternatives = 1;
     
     recognition.onstart = () => {
@@ -452,27 +391,34 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
         }
       }
 
-      if (interimTranscript) {
-        setInterimText(interimTranscript);
-      }
-
       if (finalTranscript.trim()) {
         accumulatedTextRef.current = (accumulatedTextRef.current + ' ' + finalTranscript).trim();
-        setInterimText(accumulatedTextRef.current);
+      }
+      currentInterimRef.current = interimTranscript;
 
-        // Aguarda 1.2s de pausa após a fala final para disparar o comando
-        if (speechTimeoutRef.current) clearTimeout(speechTimeoutRef.current);
+      const liveText = (accumulatedTextRef.current + ' ' + currentInterimRef.current).trim();
+      if (liveText) {
+        setInterimText(liveText);
+      }
+
+      // Reinicia o timer de silêncio a cada som detectado
+      if (speechTimeoutRef.current) clearTimeout(speechTimeoutRef.current);
+
+      // Se houver qualquer conteúdo falado com pelo menos 2 caracteres, dispara envio após 1.3s de silêncio
+      if (liveText.length >= 2) {
         speechTimeoutRef.current = setTimeout(() => {
-          const fullMessage = accumulatedTextRef.current.trim();
-          if (fullMessage) {
+          const fullMessage = (accumulatedTextRef.current + ' ' + currentInterimRef.current).trim();
+          if (fullMessage && !isInteractingRef.current) {
+            accumulatedTextRef.current = '';
+            currentInterimRef.current = '';
+            setInterimText('');
             handleUserSpeech(fullMessage);
           }
-        }, 1200);
+        }, 1300); // 1.3 segundos de silêncio = envia a pergunta para o ARGUS!
       }
     };
 
     recognition.onerror = (event: any) => {
-      // Ignora 'no-speech' (silêncio normal do usuário)
       if (event.error === 'no-speech') {
         return;
       }
@@ -485,7 +431,6 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
         updateStatus('waiting');
         setMicError('Microfone bloqueado. Permita o microfone no navegador para falar com o ARGUS.');
       } else if (event.error === 'network') {
-        // No Brave, se a Google Speech API estiver desativada:
         setMicError('No Brave, certifique-se de que o microfone está permitido e os serviços de voz estão ativos.');
       }
     };
@@ -506,28 +451,12 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
     recognitionRef.current = recognition;
     synthRef.current = window.speechSynthesis || null;
 
-    // Configurar vozes para síntese
-    const setVoice = () => {
-      const voices = synthRef.current?.getVoices() || [];
-      let targetVoice: SpeechSynthesisVoice | undefined;
-
-      if (language.startsWith('pt')) {
-        targetVoice = voices.find(v => v.lang.startsWith('pt') && (v.name.includes('Daniel') || v.name.toLowerCase().includes('male') || v.name.includes('Google')))
-                    || voices.find(v => v.lang.startsWith('pt'));
-      } else if (language.startsWith('en')) {
-        targetVoice = voices.find(v => (v.name.includes('Natural') || v.name.includes('Google')) && v.lang.startsWith('en-GB'))
-                    || voices.find(v => v.lang.startsWith('en'));
-      }
-
-      if (targetVoice) {
-        argusVoiceRef.current = targetVoice;
-      }
-    };
-
+    // Carregar vozes do navegador
     if (window.speechSynthesis && window.speechSynthesis.onvoiceschanged !== undefined) {
-      window.speechSynthesis.onvoiceschanged = setVoice;
+      window.speechSynthesis.onvoiceschanged = () => {
+        window.speechSynthesis.getVoices();
+      };
     }
-    setVoice();
 
     return () => {
       stopRecognitionSafely();
@@ -535,7 +464,7 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
     };
   }, [handleUserSpeech, language, startRecognitionSafely, stopRecognitionSafely, updateStatus]);
 
-  // Alternar Microfone através de clique do usuário (Garante permissão e contexto de áudio)
+  // Alternar Microfone através de clique do usuário
   const toggleMic = async () => {
     if (isMicActive) {
       setIsMicActive(false);
@@ -544,6 +473,7 @@ export function useArgusSpeech({ onMessageUser, onMessageAi, language = 'pt-BR' 
       updateStatus('waiting');
       setInterimText('');
       accumulatedTextRef.current = '';
+      currentInterimRef.current = '';
     } else {
       const granted = await setupAudioContext();
       if (granted) {
