@@ -8,9 +8,10 @@ interface HologramCoreProps {
   language: ArgusLanguage;
   analyser?: AnalyserNode | null;
   isMicActive?: boolean;
+  onToggleMic?: () => void;
 }
 
-export function HologramCore({ status, language, analyser, isMicActive = false }: HologramCoreProps) {
+export function HologramCore({ status, language, analyser, isMicActive = false, onToggleMic }: HologramCoreProps) {
   const t = UI_TRANSLATIONS[language] || UI_TRANSLATIONS['pt-BR'];
 
   // Determine speeds and visual settings based on AI state
@@ -96,7 +97,11 @@ export function HologramCore({ status, language, analyser, isMicActive = false }
       <AudioVisualizer status={status} analyser={analyser} isMicActive={isMicActive} />
 
       {/* The Holographic Construct */}
-      <div className="relative w-[280px] h-[280px] md:w-[440px] md:h-[440px] flex items-center justify-center hologram-effect perspective-container">
+      <div 
+        onClick={onToggleMic}
+        title={isMicActive ? "ARGUS está ouvindo... Clique para silenciar" : "Clique para falar com o ARGUS"}
+        className="relative w-[280px] h-[280px] md:w-[440px] md:h-[440px] flex items-center justify-center hologram-effect perspective-container cursor-pointer group"
+      >
         
         {/* 3D Gyroscopic Rings */}
         {/* Outer Ring */}

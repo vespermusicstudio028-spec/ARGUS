@@ -91,7 +91,9 @@ export default function App() {
     sendTextMessage, 
     hasBrowserSupport, 
     resetSession,
-    analyser
+    analyser,
+    interimText,
+    micError
   } = useArgusSpeech({
     onMessageUser: handleMessageUser,
     onMessageAi: handleMessageAi,
@@ -185,6 +187,7 @@ export default function App() {
             language={currentLanguage} 
             analyser={analyser} 
             isMicActive={isMicActive} 
+            onToggleMic={toggleMic}
           />
         </div>
 
@@ -215,6 +218,8 @@ export default function App() {
           onLanguageChange={setCurrentLanguage}
           onReset={handleReset}
           onToggleMemory={() => setIsMemoryOpen(!isMemoryOpen)}
+          interimText={interimText}
+          micError={micError}
         />
       </div>
     </div>

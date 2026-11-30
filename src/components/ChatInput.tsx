@@ -11,6 +11,8 @@ interface ChatInputProps {
   onLanguageChange: (lang: ArgusLanguage) => void;
   onReset: () => void;
   onToggleMemory?: () => void;
+  interimText?: string;
+  micError?: string | null;
 }
 
 interface CommandItem {
@@ -28,7 +30,9 @@ export function ChatInput({
   currentLanguage,
   onLanguageChange,
   onReset,
-  onToggleMemory
+  onToggleMemory,
+  interimText = '',
+  micError = null
 }: ChatInputProps) {
   const [message, setMessage] = useState('');
   const [isFocused, setIsFocused] = useState(false);
@@ -94,6 +98,32 @@ export function ChatInput({
   return (
     <div className="w-full max-w-4xl mx-auto p-2 z-40 relative">
       
+      {/* Alerta de microfone se houver erro */}
+      {micError && (
+        <div className="mb-2 px-3 py-2 bg-red-950/80 border border-red-500/40 rounded-lg text-[11px] font-mono text-red-200 flex items-center justify-between shadow-lg backdrop-blur-md animate-[fadeIn_0.2s_ease-out]">
+          <span className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-red-400 animate-ping" />
+            {micError}
+          </span>
+          <button 
+            type="button" 
+            onClick={onToggleMic} 
+            className="text-xs text-red-300 underline hover:text-white ml-3"
+          >
+            Tentar ativar
+          </button>
+        </div>
+      )}
+
+      {/* Indicador de fala em tempo real (Feedback Instantâneo) */}
+      {isMicActive && interimText && (
+        <div className="mb-2 px-3.5 py-2 bg-cyan-950/70 border border-cyan-400/40 rounded-xl text-xs font-mono text-cyan-200 flex items-center gap-2 shadow-[0_0_20px_rgba(0,240,255,0.2)] backdrop-blur-md animate-[fadeIn_0.15s_ease-out]">
+          <Mic className="w-3.5 h-3.5 text-cyan-400 animate-pulse flex-shrink-0" />
+          <span className="text-[10px] text-cyan-400 font-bold uppercase tracking-wider">Ouvindo:</span>
+          <span className="text-cyan-100 italic truncate font-sans">"{interimText}"</span>
+        </div>
+      )}
+
       {/* Quick Commands Popup Dropdown */}
       {showCommands && filteredCommands.length > 0 && (
         <div className="absolute bottom-full left-4 mb-2 w-64 bg-slate-950/95 border border-cyan-500/30 rounded-xl shadow-[0_-8px_30px_rgba(0,0,0,0.8)] z-50 backdrop-blur-xl animate-[fadeIn_0.2s_ease-out] overflow-hidden">
@@ -157,7 +187,7 @@ export function ChatInput({
             onChange={(e) => setMessage(e.target.value)}
             onFocus={() => setIsFocused(true)}
             onBlur={() => setIsFocused(false)}
-            placeholder={t.inputPlaceholder}
+            placeholder={isMicActive ? '🎤 FALE AGORA, O ARGUS ESTÁ ESCUTANDO...' : t.inputPlaceholder}
             className="flex-1 bg-transparent border-none text-cyan-50 placeholder:text-cyan-500/20 resize-none outline-none font-mono text-xs md:text-sm uppercase tracking-wider py-3 min-h-[48px] max-h-[120px] scrollbar-thin"
             rows={1}
             disabled={isBusy}
